@@ -1848,7 +1848,7 @@ static void* auto_worker(void*) {
             }
         } else if (!finish) {
             waiting = 0;
-            if (!iba_queue(TASK_DISPLAY)) { if (++queue_failed >= 4) { auto_publish("Cannot communicate with the CIC."); finish = 1; } }
+            if (!iba_queue(TASK_DISPLAY)) { if (++queue_failed >= 4) { auto_publish(iba_profile_select() ? "Cannot communicate with the CIC." : "Different HmiMain: not compatible"); finish = 1; } }
             else queue_failed = 0;
         }
         if (finish) {

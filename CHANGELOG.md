@@ -27,6 +27,8 @@
 - **Clock changes on the CIC** (GPS, radio, set by hand) no longer cut or stretch the USB and DSP waits (PR 203).
 - **Unknown DSP image**: the installer copies it to `AADUMP/dvd_dm642.bin` on the stick, as it always should have
   (PR 204). Please attach that file to your report.
+- **A CIC with an unknown HmiMain** says `Different HmiMain: not compatible` instead of `Cannot communicate with the
+  CIC.` The README explains how to send its copy.
 - **Installer screen** also with the stick mounted outside `/fs/usb0`; the DSP image is read and written in as many
   pieces as the CIC needs; an interrupted uninstaller leaves the flash read-only again (PR 204).
 - **No picture, then 800x480, when the decoder was not loaded into the DSP**: starting `dspload` is tried again and
