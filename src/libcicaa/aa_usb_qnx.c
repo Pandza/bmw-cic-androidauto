@@ -18,6 +18,7 @@
 #include "aa_core.h"
 #include "aa_usb.h"
 #include "aa_usb_recover.h"
+#include "cond_mono.h"
 
 #define GOOGLE_VID 0x18d1
 #define AOA_PID_ACC 0x2d00
@@ -108,7 +109,7 @@ static int ctl(struct usbd_device *dev, struct usbd_pipe *p, int dir_in, int req
     _uint32 st = 0, got = 0;
     int rc;
     (void)dev;
-    if (!u || (len && !b)) return -100;
+    if (!u || (len && !b)) { if (b) usbd_free(b); if (u) usbd_free_urb(u); return -100; }
     if (!dir_in && len) memcpy(b, data, len);
     usbd_setup_vendor(u, dir_in ? URB_DIR_IN : URB_DIR_OUT, req, USB_TYPE_VENDOR | USB_RECIPIENT_DEVICE,
                       val, idx, b, len);
@@ -238,11 +239,13 @@ static void view_open(void)
     }
 }
 
+static void xw_init(void);
 static int open_accessory(usbd_device_instance_t *in)
 {
     struct usbd_desc_node *root = 0, *node;
     usbd_descriptors_t *d;
     int i, rc;
+    xw_init();
     g_acc_inst = *in; g_gone = 0;    /* before the attach: a removal right after it is seen */
     rc = usbd_attach(g_conn, in, 0, &g_acc);
     LG("ACC attach rc=%d", rc);
@@ -271,11 +274,21 @@ static int open_accessory(usbd_device_instance_t *in)
  * URB status 0x00000000 = in progress). Completion is signalled through the
  * callback; we wait on a condvar. IN keeps one URB outstanding across polls so
  * a timeout never aborts a transfer that may already carry data. */
-typedef struct { pthread_mutex_t m; pthread_cond_t c; volatile int done; } xw_t;
-static xw_t g_wout = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0};
-static xw_t g_win = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0};
+typedef struct { pthread_mutex_t m; pthread_cond_t c; volatile int done; clockid_t clk; } xw_t;
+static xw_t g_wout = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, CLOCK_REALTIME};
+static xw_t g_win = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, CLOCK_REALTIME};
 static int g_in_pending = 0;
 static unsigned g_rem_off, g_rem_len;
+
+/* Once, before the first transfer (nobody waits yet; aa_usb_wake_input() may signal). */
+static void xw_init(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    pthread_mutex_lock(&g_win.m); g_win.clk = cond_init_mono(&g_win.c); pthread_mutex_unlock(&g_win.m);
+    pthread_mutex_lock(&g_wout.m); g_wout.clk = cond_init_mono(&g_wout.c); pthread_mutex_unlock(&g_wout.m);
+}
 
 static void xfer_cb(struct usbd_urb *u, struct usbd_pipe *p, void *h)
 {
@@ -307,7 +320,7 @@ static int xw_wait(xw_t *w, int ms, int live)   /* live: also ends when the acce
 {
     struct timespec ts;
     int r = 0;
-    clock_gettime(CLOCK_REALTIME, &ts);
+    clock_gettime(w->clk, &ts);
     ts.tv_sec += ms / 1000;
     ts.tv_nsec += (long)(ms % 1000) * 1000000L;
     if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }

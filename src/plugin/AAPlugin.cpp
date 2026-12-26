@@ -202,6 +202,7 @@ static fn_void g_aa_project = 0;
 static volatile int g_aa_polling = 0;
 /* HMI owns the join handle across reconnects. A finished poll still needs a join. */
 static int g_poll_tid, g_poll_joinable;
+static volatile int g_park_lost = 0;   /* auto_tick -> poll thread: cicaalive ended while AA was hidden */
 static volatile int g_poll_quit;
 static int poll_join() {
     if (!g_poll_joinable) return 1;
@@ -1422,7 +1423,7 @@ static void dsess_apply() {
             alog("dsp audio: AA shown again -> build conn again (no remove)"); alog_val("dsp audio: reclaim build rc", rc);
         }
     }
-    if (g_dsess_old > 0) { int st = 0; if (waitpid(g_dsess_old, &st, WNOHANG) != 0) g_dsess_old = 0; }
+    if (g_dsess_old > 0) { int st = 0; int r = waitpid(g_dsess_old, &st, WNOHANG); if (r > 0 || (r < 0 && errno == ECHILD)) g_dsess_old = 0; }
     if (g_dsess_pid > 0) { int st = 0; if (waitpid(g_dsess_pid, &st, WNOHANG) == g_dsess_pid) { alog_val("dsp audio: writer exited", st); g_dsess_pid = 0; } }
     if (dsess_want()) {
         if (g_dsess_conn && file_exists(DRA_STALL_FLAG)) dsess_rebuild("dsp audio: writer reports stall");
@@ -1814,6 +1815,15 @@ static void auto_tick(bmw::PluginApp* app) {
     g_step = "menu hold";
     menu_hold(mono_ms());
     g_step = "park";
+    /* cicaalive ended while AA was hidden: there is no picture left to show again. Shown "again", AA's page came up
+       empty with the menu hidden until the session ended. So the park is forgotten and the poll thread starts a new
+       display when AA is opened. A close that was not confirmed (AUTO_BLOCKED) is tried again first. */
+    if (!g_auto_player.active() && !g_dsp_pid && (g_parked || g_park_want) && !g_park_drop) {
+        g_parked = 0; g_park_want = 0; g_park_lost = 1; unlink(AAP_PARK_FLAG);
+        if (g_opt_page) { g_opt_page = 0; g_main_pending = 1; }
+        if (g_auto_player.phase == AUTO_BLOCKED && !abort) g_auto_player.stop(b, now);
+        alog("fast switch: cicaalive ended while AA was hidden, a new display starts when AA is opened");
+    }
     park_tick(app);
     g_step = "AA page";
     page_front_tick(app);
@@ -1990,7 +2000,7 @@ static void aa_poll_body() {
     bmw::PluginApp* app = g_app;
     char st[96];
     int live_req = 0;
-    g_live_user = 1; g_start_ask = 0; keymap_load();
+    g_live_user = 1; g_start_ask = 0; g_park_lost = 0; keymap_load();
     if (g_auto_session && g_recover_hidden) { g_live_user = 0; g_focus_left = 1; }   /* reconnect in the background */
     alog("=== AA session ===");
     show_step(app, "Waiting for phone 20%");
@@ -2005,6 +2015,9 @@ static void aa_poll_body() {
         for (int i = 0; i < 20 && !g_poll_quit; ++i) nanosleep(&delay, 0);
         if (g_poll_quit) break;
         if (!g_aa_busy()) break;
+        /* The display ended while AA was hidden: its request is over, once the worker that closed it has ended (it
+           would drop the next request). A stuck DSP is then rebooted below like after any other end. */
+        if (g_park_lost) { if (auto_busy_control()) continue; g_park_lost = 0; live_req = 0; }
         if (!picture && g_l1_shown && aal1_flips() != initial_flips) {
             picture = true; picture_ms = (unsigned)mono_ms();
         }
@@ -2094,9 +2107,9 @@ static bool connect_aa(bmw::PluginApp* app, int automatic) {
         /* Start the display right here as well: if the poll thread's earlier request was
            dropped (worker still closing after a quick OPTION -> Connect), pressing Connect
            again now always brings AA back. auto_request() ignores it while busy. With the DSP
-           left stuck or without our image the poll thread starts it, once that is solved. */
+           left stuck, without our image or after a display that ended while hidden the poll thread starts it. */
         if (!g_live_disp && live_video_ready()) {
-            if (g_dsp_stale || g_patch_bad) g_start_ask = 1;
+            if (g_dsp_stale || g_patch_bad || g_park_lost) g_start_ask = 1;
             else auto_request(1);
         }
         return true;
