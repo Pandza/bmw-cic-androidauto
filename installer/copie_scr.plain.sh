@@ -171,7 +171,10 @@ flash_room() {
 apply_one() {
  if "$V" verify "$2" "$1"; then echo "SAME $2"; return 0; fi
  case "$2" in "$TARGET"/AAPlugin.*) flash_room "$1" || return 1;; esac
+ [ -n "$4" ] && echo "BACKUP $2"
  if [ -n "$4" ]; then save_old "$2" "$4" "${2##*/}" || { echo "BACKUP_FAILED $2"; return 1; }; fi
+ # Without INSTALLED after it: stopped while writing this file (issue 219).
+ echo "WRITE $2"
  if ! cp "$1" "$2.new" || ! chmod "$3" "$2.new" || ! "$V" verify "$2.new" "$1" ||
     ! mv -f "$2.new" "$2" || ! "$V" verify "$2" "$1"; then
   rm -f "$2.new"; echo "WRITE_FAILED $2"; df -k "${2%/*}"; return 1

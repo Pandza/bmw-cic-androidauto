@@ -579,10 +579,10 @@ static int driver_right(void)
     return *p == 'r' || *p == 'R';
 }
 /* NIGHT_DATA(10), the Day/Night page of the plugin: fixed day or night, or worked out from the sun at the car's
- * position (aa_night.h). Not announced for "Auto (phone)", nor for "Auto (car)" while the CIC's clock is not set:
+ * position (aa_night.h). "Auto (car)" is the default. Not announced for "Auto (phone)", nor for "Auto (car)" while the CIC's clock is not set:
  * the phone then decides. daynight.txt is read at each connection, a change during a session is CICAA_IN_NIGHT. */
 #define NIGHT_CHECK_US 10000000ULL
-static struct { int on, mode, val, have_pos; double lat, lon; unsigned long long next; } g_night;
+static struct { int on, mode, val, have_pos, again; double lat, lon; unsigned long long next; } g_night;
 static int night_clock(long *utc)
 {
     time_t now = time(0); struct tm tm; int dst, zone;
@@ -612,7 +612,7 @@ static void night_begin(aa_t *a)
     g_night.mode = AAP_NIGHT_MODE(read_small(AAP_DAYNIGHT_TXT, b, sizeof b) ? b[0] : 0);
     if (g_night.mode == AAP_NIGHT_PHONE) return;
     if (!night_update()) { a->lg("DAYNIGHT not sent: the CIC's clock is not set"); return; }
-    g_night.on = 1; g_night.next = mono_us() + NIGHT_CHECK_US;
+    g_night.on = 1; g_night.again = 1; g_night.next = mono_us();
 }
 static void night_send(aa_t *a)
 {
@@ -624,12 +624,14 @@ static void night_send(aa_t *a)
     a->lg("DAYNIGHT -> phone: %s (%s)", g_night.val == 1 ? "night" : "day",
           g_night.mode != AAP_NIGHT_CAR ? "fixed" : g_night.have_pos ? "sun at the CIC's position" : "no position yet");
 }
-/* From the main loop: at most one look every 10 s, one message per change. */
+/* From the main loop: at most one look every 10 s, one message per change. Once more with the first picture: phones
+ * showed the light map until the theme was set again by hand (issues 197, 205), so the one sent before it is not enough. */
 static void night_tick(aa_t *a)
 {
     if (!g_night.on || !a->vframes || mono_us() < g_night.next) return;
     g_night.next = mono_us() + NIGHT_CHECK_US;
-    if (night_update()) night_send(a);
+    if (night_update() || g_night.again) night_send(a);
+    g_night.again = 0;
 }
 static int send_sd_response(aa_t *a)
 {

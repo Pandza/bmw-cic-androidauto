@@ -7,7 +7,8 @@
 - **HmiMain B1107-501-1123O (Build 38) profile.**
 - **`dra300_packs.txt` on the stick** is installed like the other settings (AA Audio latency).
 - **Day/Night page** in the plugin's menu: `Auto (car)`, `Auto (phone)`, `Day` or `Night` for Android
-  Auto's theme. `Auto (car)` follows the sun at the car's position. Default: `Auto (phone)`, as before.
+  Auto's theme. `Auto (car)` follows the sun at the car's position. This is now the default; the choice is sent
+  again with the first picture (issues 197, 205).
 - **Autoconnect waits for the ignition** where the CIC reports it.
 - The car's position is no longer written to the logs.
 - **`INSTALL:` line** at the end of `AAINSTALL.TXT`: `OK`, or the step that stopped it.
@@ -21,6 +22,11 @@
 
 ### Fixes
 
+- **CIC restarts some time after Android Auto was used**: the video DSP could write into memory already given back
+  to the CIC when the video program ended (found in PR 215). Its page now stays reserved.
+- **Music gone for about a second after each navigation prompt** (AA Audio): its connection stays when the CIC still
+  lists it as playing (issues 31, 194; idea of PR 216).
+- `AAINSTALL.TXT` names each file before it is written, to see where an installer stops (issue 219).
 - **Empty AA page with the menu hidden** after the video program ended while AA was hidden: opening AA starts a new
   display (PR 199).
 - **Voice output left open** when the session was cut while a prompt was playing (PR 203).

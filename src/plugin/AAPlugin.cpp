@@ -1120,7 +1120,7 @@ static bool asn_cic() {
     return k == 2;
 }
 static int voice_conn() { return asn_cic() ? 0 : SPEECH_CONN_VOICE; }   /* 0 = none */
-static void dsess_rebuild(const char* why);
+static void dsess_after_speech(bool prompt_only);
 static int speech_conn(int want) {
     return want == 2 ? voice_conn() : want ? SPEECH_CONN_MIC : 0;
 }
@@ -1145,7 +1145,6 @@ static struct { int st, conn, tries; unsigned short h; long since, last_want, re
 static fn_vint g_aa_voice_conn = 0;            /* libcicaa: cicaa_voice_connection (optional) */
 static fn_vint g_aa_voice_drop = 0;            /* libcicaa: cicaa_voice_drop (optional) */
 static fn_vint g_aa_mic_conn = 0;              /* libcicaa: cicaa_mic_connection (optional): mic voice detection gate */
-static void dsess_rebuild(const char* why);
 static int speech_in_flight() { return g_sp.st == SP_REQ || g_sp.st == SP_REL; }
 /* Cover phone startup only. Never displace a prompt or extend an actual mic session. */
 #define SPEECH_PTT_MS 2500u
@@ -1184,7 +1183,9 @@ static void speech_released(int ok) {
     if (had == SPEECH_CONN_MIC && g_aa_mic_conn) g_aa_mic_conn(0);
     g_sp.st = SP_IDLE; g_sp.conn = 0; g_speech_have = 0;
     alog_val("speech: released conn", had); alog_val("speech: release ok", ok);
-    if (!speech_target()) dsess_rebuild("dsp audio: after speech");   /* the voice connection may have suspended ours */
+    static bool mic_used = false;                      /* since the music route was last looked at */
+    if (had == SPEECH_CONN_MIC) mic_used = true;
+    if (!speech_target()) { dsess_after_speech(ok && !mic_used); mic_used = false; }
 }
 static void speech_refused(long now) {
     g_sp.st = SP_IDLE; ++g_sp.tries; g_sp.retry_at = now + SPEECH_RETRY_MS;
@@ -1309,10 +1310,13 @@ static void media_verify() {
 #define AUDIO_CONN_MUTE 0x12
 #define RENEW_QUIET_MS  6000
 static volatile int g_renew_seen; static volatile long g_renew_at;
+static bool g_dsess_steady = false;   /* our connection was refreshed and nothing muted or took it since */
 static void audio_table_changed(void*, void*) {
     if (pthread_self() != g_iba_tid || !g_dsess_conn) return;
     unsigned state = 0;
-    if (!g_renew_seen && audio_listed(g_dsess_conn, &state) == 1 && state && audio_listed(AUDIO_CONN_MUTE) == 1) {
+    const int listed = audio_listed(g_dsess_conn, &state);
+    if (g_media_status != MEDIA_PENDING && (listed != 1 || state)) g_dsess_steady = false;
+    if (!g_renew_seen && listed == 1 && state && audio_listed(AUDIO_CONN_MUTE) == 1) {
         g_renew_seen = 1; alog("dsp audio: the CIC was about to sleep, our connection will be renewed");
     }
     if (g_renew_seen) g_renew_at = mono_ms();
@@ -1361,7 +1365,21 @@ static void dsess_rebuild(const char* why) {
     int rc = ((Connection)iba_a(0x08b9d460UL))(iba_cm(0x760), g_dsess_h, (unsigned short)g_dsess_conn);
     alog(why); alog_val("dsp audio: rebuild remove rc", rc);
     rc = media_request(g_dsess_conn);
+    g_dsess_steady = rc != 0;
     alog_val("dsp audio: rebuild build rc", rc); alog_val("dsp audio: handle", g_dsess_h);
+}
+/* A navigation prompt (0x58) plays over 0x80, which goes on: remove + build after it only cut the music for about
+ * 0.7 s (issues 31, 194; idea of PR 216). Still done when the music may be silent: 0x9A, after the microphone,
+ * connection not refreshed yet, muted or taken meanwhile, or the table can't be read. A DSP that stops anyway is
+ * seen by aadsp (DRA_STALL_FLAG). */
+static void dsess_after_speech(bool prompt_only) {
+    unsigned state = 0;
+    if (prompt_only && g_dsess_steady && g_dsess_conn == 0x80 && media_confirmed() &&
+        audio_listed(g_dsess_conn, &state) == 1 && !state) {
+        alog("dsp audio: music kept after the prompt");
+        return;
+    }
+    dsess_rebuild("dsp audio: after speech");
 }
 /* HMI thread: retain ownership until a later tick reaps the child. */
 static int g_dspaux_timed_out;
@@ -1448,6 +1466,7 @@ static void dsess_apply() {
         }
         if (g_dsess_pid && !g_dsess_conn && mono_ms() - g_dsess_ms >= 1500) {   /* 3) connection */
             const bool early_music = file_exists(DRA_SIGNAL_FLAG);
+            g_dsess_steady = false;
             int rc = media_request(dsess_conn_id());
             /* Car 2026-12-16: the first build alone left the music silent until the first
                remove + build after a navigation prompt. Always refresh once, with or
@@ -2213,11 +2232,10 @@ static bool onSwitchAudio(void* obj, const bmw::Parcel& p) {
  * "Auto (phone)" is a session without it: a change from or to that one ends a running session (like AA Audio),
  * the others apply at once. */
 static bool onNight(void* obj, const bmw::Parcel& p, int mode) {
-    static const char* const kText[4] = {"car\n", 0, "day\n", "night\n"};
+    static const char* const kText[4] = {"car\n", "phone\n", "day\n", "night\n"};
     int old = night_mode();
     if (mode != old) {
-        if (kText[mode]) put_file(AAP_DAYNIGHT_TXT, kText[mode]);
-        else unlink(AAP_DAYNIGHT_TXT);
+        put_file(AAP_DAYNIGHT_TXT, kText[mode]);
         mode = night_mode();                       /* what was really stored */
         alog_val("Day/Night mode", mode);
     }
