@@ -9,6 +9,7 @@
 - **Day/Night page** in the plugin's menu: `Auto (car)`, `Auto (phone)`, `Day` or `Night` for Android
   Auto's theme. `Auto (car)` follows the sun at the car's position. This is now the default; the choice is sent
   again with the first picture (issues 197, 205).
+- **Russian** plugin page when the CIC is set to Russian (PR 193 by orca-labs-sudo).
 - **Autoconnect waits for the ignition** where the CIC reports it.
 - The car's position is no longer written to the logs.
 - **`INSTALL:` line** at the end of `AAINSTALL.TXT`: `OK`, or the step that stopped it.
