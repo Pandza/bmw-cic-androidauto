@@ -27,6 +27,10 @@
   to the CIC when the video program ended (found in PR 215). Its page now stays reserved.
 - **Music gone for about a second after each navigation prompt** (AA Audio): its connection stays when the CIC still
   lists it as playing (issues 31, 194; idea of PR 216).
+- **Android Auto stayed hidden after a phone call** on cars with the CIC's own Bluetooth calls: once the telephone page
+  is left, AA comes back by itself instead of waiting for Connect (issue 239).
+- **Android Auto hung when the stick was plugged in with nothing to install**: the installer no longer restarts the
+  video DSP then. The first run after this update still does, once (found in PR 215).
 - **Phone listed but silent after a USB error**: a phone that no longer answers, not even after its USB reset, now gets
   `io-usb` restarted, once per CIC start (issue 240).
 - **Wi-Fi dongle of the wireless projects in the USB port** is no longer taken for a phone (45 s lost, issue 240).

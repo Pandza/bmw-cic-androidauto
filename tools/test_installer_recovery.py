@@ -47,6 +47,7 @@ case "$1" in
  verify) cmp -s "$2" "$3";;
  image) [ "$FAIL" != unknown ] && [ "$2" = 2363004 ];;
  patch) [ "$FAIL" != dsp ] && echo image > "$2";;
+ off) echo off >> dspoffs;;
  sysreboot) [ "$FAIL" != restart ] || exit 1
  rm -f dev/shmem/aap.reboot_pending dev/shmem/aap.runtime dev/shmem/aap.loaded
  echo reboot >> reboots;;
@@ -118,11 +119,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (flash/"AAPlugin.so").read_text()=="new"
     assert (base/"mounts").read_text().splitlines()[-1].startswith("-ur ")
     mounts=(base/"mounts").read_bytes()
-    assert "UP_TO_DATE_NO_REBOOT" in run("",0)
+    # Nothing changed: the DSP is left running. A new patcher or HD list, or no plugin on the flash: the full way.
+    offs = lambda: (base/"dspoffs").read_text().count("off")
+    n = offs(); log = run("",0)
+    assert "UP_TO_DATE_NO_REBOOT" in log and "DSP_SAME 2363004" in log and offs()==n, log
+    assert (base/"mounts").read_bytes()==mounts
+    assert (hdd/"dvd_dm642_aa.bin").exists() and (hdd/"hd.on").exists()
+    (pay/"cpldsp/dspload").write_bytes(helper.encode()+b"# newer\n")
+    log = run("",0); assert "DSP_SAME" not in log and offs()==n+1, log
+    log = run("",0); assert "DSP_SAME" in log and offs()==n+1, log
+    (pay/"cpldsp/dspload").write_bytes(helper.encode()+b"# newest\n")
+    assert "DSP_SAME" not in run("dsp",87)
+    log = run("",0); assert "DSP_SAME" not in log and offs()==n+3, log
     assert (base/"mounts").read_bytes()==mounts
     assert (base/"reboots").read_text().splitlines()==["reboot"]
     assert (usb/"AALOGS/1/plugin.log").read_text()=="first"
-    assert (usb/"AALOGS/3/plugin.log").read_text()=="second"
+    assert any(p.read_text()=="second" for p in (usb/"AALOGS").glob("*/plugin.log"))
     assert not prev.exists()
     (usb/"connector.txt").write_bytes(b"0")
     assert "PLUGIN_INSTALLED" in run("manifest",0)

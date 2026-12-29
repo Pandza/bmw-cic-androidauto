@@ -830,6 +830,31 @@ static void tui_keys_release(const char* why);
 static int g_cam_app = -1, g_cam_off = 0;
 static int g_cam_menu = 0, g_cam_bounced = 0;
 static long g_cam_reopen_ms = 0;
+/* Telephone (application 3, seen in the log of issue 239, E60 with the CIC's own Bluetooth calls): the call takes the
+ * focus and hides AA; after it Multimedia (6) is in front again, on its AUX page, and neither the focus nor the
+ * visibility event comes, so AA waited for Connect. AA left by a focus loss + telephone within 10 s + straight back to
+ * Multimedia for 1 s -> AA again. Any other application in between is the user's. A telephone page that comes right
+ * back over AA is not fought: AA then waits for Connect as before. */
+enum { CIC_APP_TELEPHONE = 3, CIC_APP_AFTER_CALL = 6 };
+static int g_call_took_aa = 0, g_call_back = 0;
+static long g_call_resume_ms = 0;
+static void call_tick(int app, long now) {
+    if (app < 0) return;
+    if (!g_focus_left || g_live_user || !g_aa_polling) { g_call_took_aa = 0; g_call_back = 0; return; }
+    if (app == CIC_APP_TELEPHONE) {
+        g_call_back = 0;
+        if (!g_call_took_aa && (unsigned long)(now - g_focus_left_ms) < 10000UL &&
+            !(g_call_resume_ms && (unsigned long)(g_focus_left_ms - g_call_resume_ms) < 5000UL)) {
+            g_call_took_aa = 1; alog("telephone in front: AA back after it");
+        }
+        return;
+    }
+    if (!g_call_took_aa) return;
+    if (app != CIC_APP_AFTER_CALL) { g_call_took_aa = 0; g_call_back = 0; return; }
+    if (++g_call_back < 4) return;
+    g_call_took_aa = 0; g_call_back = 0; g_call_resume_ms = now ? now : 1;
+    g_focus_left = 0; g_live_user = 1; alog("telephone left -> resume AA display");
+}
 static void cam_tick() {
     long now = mono_ms();
     static int last_v = -1;
@@ -856,7 +881,7 @@ static void cam_tick() {
         } else aal1_handback("camera");  /* also if our list came up while the view was not known yet */
         return;
     }
-    if (!g_cam_view) { g_cam_app = app; return; }
+    if (!g_cam_view) { g_cam_app = app; call_tick(app, now); return; }
     if (g_cam_took_aa && g_cam_app >= 0 && app >= 0 && app != g_cam_app) {
         g_cam_took_aa = 0;
         alog_val("camera guard: another application after the view -> AA stays hidden, app", app);

@@ -52,6 +52,8 @@ with tempfile.TemporaryDirectory() as tmp:
         return len(f.read_text().splitlines()) if f.exists() else 0
     def run(rh="AKTIV", is_loaded=False, dsp="2363004"):
         loaded.unlink(missing_ok=True)
+        size = hdd/"dsp_size.ok"                   # another CIC from here on: its DSP was never installed
+        if size.exists() and size.read_text().strip() != dsp: size.unlink()
         if is_loaded: loaded.write_text("1")
         r = subprocess.run([bash], input=(mock+"export RH="+rh+" DSP="+dsp+"\n"+src).encode(),
                            cwd=base, capture_output=True, timeout=120)
