@@ -4,7 +4,7 @@
 
 ### New features
 
-- **HmiMain B1107-501-1123O (Build 38) profile.**
+- **HmiMain B1107-501-1123O (Build 38) and B1107-501-1123G (Build 21, by 9gga, issue 206) profiles.**
 - **`dra300_packs.txt` on the stick** is installed like the other settings (AA Audio latency).
 - **Day/Night page** in the plugin's menu: `Auto (car)`, `Auto (phone)`, `Day` or `Night` for Android
   Auto's theme. `Auto (car)` follows the sun at the car's position. This is now the default; the choice is sent
@@ -27,6 +27,17 @@
   to the CIC when the video program ended (found in PR 215). Its page now stays reserved.
 - **Music gone for about a second after each navigation prompt** (AA Audio): its connection stays when the CIC still
   lists it as playing (issues 31, 194; idea of PR 216).
+- **Phone listed but silent after a USB error**: a phone that no longer answers, not even after its USB reset, now gets
+  `io-usb` restarted, once per CIC start (issue 240).
+- **Wi-Fi dongle of the wireless projects in the USB port** is no longer taken for a phone (45 s lost, issue 240).
+- **USB port without power**: the plugin page says `USB off: restart the CIC` instead of `Check the phone cable`
+  (issue 234).
+- **Microphone**: while the phone keeps it open, a refused connection is asked for again for about two minutes; the CIC
+  refuses it until its speech service has started (issues 188, 222). Cars whose CIC always refuses it stay without.
+- **Installer that hung at `SAVING LOGS`**: the logs are copied last, and a copy that hangs no longer stops the
+  installation (issue 235).
+- **Installer with the CIC's disk full**: checked before anything is written, with `CIC DISK FULL` on the screen and
+  the content of `/mnt/hbdebug` in `AAINSTALL.TXT` (issues 221, 238).
 - `AAINSTALL.TXT` names each file before it is written, to see where an installer stops (issue 219).
 - **Empty AA page with the menu hidden** after the video program ended while AA was hidden: opening AA starts a new
   display (PR 199).

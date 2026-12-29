@@ -710,6 +710,7 @@ static CamBuild kCamBuilds[] = {
     {"B1009-500-1023B (Build 103)", 0x08ffb2b0UL, 0x08f19574UL, 0x08a06308UL, 0x4f222fe6UL, 0x88015041UL, 0x08a084bcUL, 0x08a05440UL, 1},
     {"B1107-501-1123I (Build 23)", 0x092e0850UL, 0x091e0a78UL, 0x08aecebcUL, 0x4f222fe6UL, 0x88015041UL, 0x08aef070UL, 0x08aebff4UL, 0},
     {"B1107-501-1123O (Build 38)", 0x092e14ecUL, 0x091e170cUL, 0x08aed568UL, 0x4f222fe6UL, 0x88015041UL, 0x08aef71cUL, 0x08aec6a0UL, 0},
+    {"B1107-501-1123G (Build 21)", 0x092e08d8UL, 0x091e0af8UL, 0x08aece8cUL, 0x4f222fe6UL, 0x88015041UL, 0x08aef040UL, 0x08aebfc4UL, 0},
     /* CarPlay port 2026.12.15; our E90 C13 / F10 1123Q profile names carry the rows of the same builds */
     {"B1009-500-1019C (E90 C13)", 0x08ffc438UL, 0x08f1a65cUL, 0x08a0724cUL, 0x4f222fe6UL, 0x88015041UL, 0x08a09400UL, 0x08a06384UL, 1},
     {"B1107-501-1123B (F10 1107)", 0x092defa8UL, 0x091df1d4UL, 0x08aec610UL, 0x4f222fe6UL, 0x88015041UL, 0x08aee7c4UL, 0x08aeb748UL, 0},
@@ -1132,7 +1133,7 @@ static int speech_scope() { return g_dra_mode ? g_aa_polling : g_live_disp; }
 /* Speech connections as the CarPlay port (bmw-cic-mmi cpl_hmi.cpp prompt_tick/voice_tick):
  * one request at a time, the next only after the CIC answered (audio ack/error listeners, by
  * handle) or SPEECH_ACK_MS passed (check the table before granting); refused -> retried
- * SPEECH_TRIES times SPEECH_RETRY_MS apart; kept SPEECH_HOLD_MS after the last "wanted".
+ * SPEECH_TRIES times SPEECH_RETRY_MS apart, the microphone then every SPEECH_SLOW_MS while the phone keeps it open; kept SPEECH_HOLD_MS after the last "wanted".
  * libcicaa writes FABNavi only between cicaa_voice_connection(1) (0x58 granted) and (0) (right
  * before its release). 2026-12-16: the CIC reset at a navigation prompt right after the
  * 0x58 request while FABNavi was already being written. HMI thread only (aux_tick). */
@@ -1140,6 +1141,12 @@ static int speech_scope() { return g_dra_mode ? g_aa_polling : g_live_disp; }
 #define SPEECH_HOLD_MS  300
 #define SPEECH_RETRY_MS 1000
 #define SPEECH_TRIES    3
+/* The CIC refuses 0x2E until its speech service runs, about 70 s after the start (seen in the CarPlay port's logs, its
+ * issue 327), and the phone may keep the microphone open for that long: keep asking, but slower. Cars without BMW voice
+ * control may refuse for ever (issues 188, 222): SPEECH_MIC_TRIES is the end of it, about two minutes. */
+#define SPEECH_SLOW_MS   3000
+#define SPEECH_MIC_TRIES 40
+static int speech_tries_max(int conn) { return conn == SPEECH_CONN_MIC ? SPEECH_MIC_TRIES : SPEECH_TRIES; }
 enum { SP_IDLE = 0, SP_REQ, SP_ON, SP_REL };
 static struct { int st, conn, tries; unsigned short h; long since, last_want, retry_at; int want_conn; } g_sp;
 static fn_vint g_aa_voice_conn = 0;            /* libcicaa: cicaa_voice_connection (optional) */
@@ -1167,7 +1174,11 @@ static int speech_needs_tick() {
     if (speech_in_flight()) return 1;
     int t = speech_target(), held = g_sp.st == SP_ON ? g_sp.conn : 0;
     if (t == held) return g_sp.tries && t != g_sp.want_conn;   /* episode over: speech_apply clears the refusals */
-    return !(t && t == g_sp.want_conn && g_sp.tries >= SPEECH_TRIES);   /* given up for this episode */
+    if (t && t == g_sp.want_conn && g_sp.tries) {
+        if (g_sp.tries >= speech_tries_max(t)) return 0;                  /* given up for this episode */
+        if (mono_ms() - g_sp.retry_at < 0) return 0;                       /* refused: nothing to do until the next try */
+    }
+    return 1;
 }
 static void speech_voice_gate(int conn, int on) {
     if (conn == voice_conn() && g_aa_voice_conn) g_aa_voice_conn(on);
@@ -1188,9 +1199,9 @@ static void speech_released(int ok) {
     if (!speech_target()) { dsess_after_speech(ok && !mic_used); mic_used = false; }
 }
 static void speech_refused(long now) {
-    g_sp.st = SP_IDLE; ++g_sp.tries; g_sp.retry_at = now + SPEECH_RETRY_MS;
+    g_sp.st = SP_IDLE; ++g_sp.tries; g_sp.retry_at = now + (g_sp.tries < SPEECH_TRIES ? SPEECH_RETRY_MS : SPEECH_SLOW_MS);
     alog_val("speech: refused conn", g_sp.conn); alog_val("speech: attempt", g_sp.tries);
-    if (g_sp.tries >= SPEECH_TRIES) alog_val("speech: given up for this episode, conn", g_sp.conn);
+    if (g_sp.tries >= speech_tries_max(g_sp.conn)) alog_val("speech: given up for this episode, conn", g_sp.conn);
     g_sp.conn = 0; g_speech_have = 0;
 }
 /* From the audio connection listeners: 1 if the answer was ours. */
@@ -1247,7 +1258,7 @@ static void speech_apply() {
         if (!speech_issue(SP_REL, conn)) { alog("speech: release not sent"); g_sp.st = SP_ON; speech_released(0); }
         return;
     }
-    if (!target || g_sp.tries >= SPEECH_TRIES || now - g_sp.retry_at < 0) return;
+    if (!target || g_sp.tries >= speech_tries_max(target) || now - g_sp.retry_at < 0) return;
     if (!speech_issue(SP_REQ, target)) { g_sp.conn = target; speech_refused(now); }
 }
 /* ---------------- AA audio: media PCM on the music DSP (dra300) ----------------
@@ -2097,6 +2108,7 @@ static void aa_poll_body() {
     snap(g_aa_status(), st, sizeof st);
     show_step(app, g_user_off ? "AA disconnected" : g_recover_n ? "Reconnecting phone" :
                    str_eq(st, "No phone") ? "Check the phone cable" :
+                   str_eq(st, "No USB power") ? "USB off: restart the CIC" :
                    str_eq(st, "Session ended") ? "AA disconnected" : "Unable to start AA");
     g_aa_polling = 0;
     status_line(app);                  /* Disconnect hidden again */
@@ -2810,6 +2822,7 @@ static void clamp_read() {
         {0, 0x08cc72e8U, 0xb44},                                                  /* 9283417A */
         {kXlatE60, 0x08cc643cU, 0xb44}, {kXlatF30, 0x08cc76f0U, 0xb44},           /* B1107 1121A, 1123S */
         {kXlatF10Q, 0x08cc76f0U, 0xb44}, {kXlat1123Q, 0x08cc76f0U, 0xb44}, {kXlat1123O, 0x08cc73d4U, 0xb44},
+        {kXlat1123G, 0x08cc6cf8U, 0xb44},
         {kXlatC13, 0x08bd3cacU, 0xb44}, {kXlatB1009, 0x08bd3cacU, 0xb44},         /* B1009-500-1019C */
         {kXlat0947B, 0x08a2e230U, 0xb3c}, {kXlatB0909, 0x089b0804U, 0x239c}};
     const IbaProfile* p = iba_profile_select();

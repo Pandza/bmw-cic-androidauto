@@ -48,6 +48,7 @@ Legend: ✅ confirmed in a car with Android Auto · 🟢 supported, waiting for 
 | B1107-501-1123Q Build 41 (Rev 71363) | C1A | | 🟢 |
 | B1107-501-1123I Build 23 | C1A | | 🟢 |
 | B1107-501-1123O Build 38 | C1A | | 🟢 |
+| B1107-501-1123G Build 21 | C1A | | 🟢 |
 | B1107-501-1123C Build 15 | C1A, Japan | | 🟢 |
 | B1103-500-1049A Build 44 | C16A | | 🟢 |
 | B1009-500-1023AJ Build 100 | | | 🟢 |

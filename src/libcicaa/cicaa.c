@@ -201,14 +201,16 @@ static void *worker(void *arg)
         for (tries = 0; tries < 2; ++tries) {
             g_aa_stale_frames = 0;
             int opened = aa_usb_open(lg, st, 30, &t);
-            if (opened == AA_USB_WAS_RESET) {   /* at most once: aa_usb_open clears the reason */
+            /* Up to three: after a session without a goodbye, a phone that does not answer, io-usb restarted. */
+            int again;
+            for (again = 0; opened == AA_USB_WAS_RESET && again < 3; ++again) {
                 aa_usb_close();
                 sleep(3);
                 opened = aa_usb_open(lg, st, 30, &t);
             }
             if (opened != 0) {
                 snprintf(g_result, sizeof g_result, "no Android Auto phone detected");
-                st("No phone");
+                st(opened == AA_USB_NO_POWER ? "No USB power" : "No phone");
                 aa_usb_close();
                 break;
             }

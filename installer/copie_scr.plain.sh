@@ -3,8 +3,7 @@
 # (the CIC executes /fs/usb0/copie_scr.sh, encoded, when the stick is plugged
 # in after the CIC has fully started; a stick already in at boot is not run).
 #
-#  1. Copies existing AAPlugin logs from the CIC to the stick (AALOGS/) and
-#     deletes them from the CIC.
+#  1. Checks that the CIC's hard disk has room for the files.
 #  2. Installs every file that differs from the stick payload (AAP/):
 #       HDD   /mnt/hbdebug/aap : libcicaa.so libaahmi.so cicaalive dspload aadsp hu.crt hu.key
 #                                dvd_dm642_aa.bin (patched from the car's own DSP image)
@@ -13,7 +12,9 @@
 #  3. Removes the old development plugin (Plugins/CMD with CicMenuDemo.so),
 #     backing it up to the stick (AALEGACY/).
 #  4. Removes retired AA settings from the HDD after installation.
-#  5. Reboots only for payload changes, never for cleanup alone.
+#  5. Copies existing AAPlugin logs from the CIC to the stick (AALOGS/) and
+#     deletes them from the CIC. Before step 2 only if the disk is full.
+#  6. Reboots only for payload changes, never for cleanup alone.
 # Its own report goes to the stick only: AAINSTALL.TXT.
 # Progress is shown on the CIC screen by AAP/aapsplash (independent of the HMI,
 # shows its own layer-manager displayable); it reads /tmp/aap_progress and quits on its own.
@@ -46,7 +47,7 @@ V=/tmp/aap_dspload
 [ -d "$PAY" ] || exit 0
 echo "AAPlugin installer @VERSION@ (verified rollback v1)" > "$LOG" || exit 80
 exec >> "$LOG" 2>&1
-flush() { /bin/sync 2>/dev/null; sync 2>/dev/null; }
+flush() { [ "${STUCK:-0}" = 1 ] && return 0; /bin/sync 2>/dev/null; sync 2>/dev/null; }
 # mkd DIR: mkdir -p that never touches existing ancestors. On some CICs "mkdir -p"
 # tries /mnt first and gets ENOSYS ("Function not implemented"), which aborted the install.
 mkd() {
@@ -85,7 +86,9 @@ finish() {
  else
   echo "INSTALL_ERROR rc=$RC"
   echo "INSTALL: STOPPED rc=$RC step=\"${STEP#* }\" previous_version=$BACK"
-  prog "ERR ERROR $RC - SEE AAINSTALL.TXT"; sleep 3
+  prog "ERR ${ERRTXT:-ERROR $RC} - SEE AAINSTALL.TXT"; sleep 3
+  flush
+  [ "${LOGS_DONE:-}" = 0 ] && logs_out
  fi
  flush
 }
@@ -113,25 +116,55 @@ boot_info() {
  echo "last_libcicaa_started_this_boot=${RUNTIME_VER:-unknown}"
 }
 boot_info
-prog "5 SAVING LOGS"
 # Preserve previous USB collections. A failed or short copy stays on the CIC.
-LOGSET=
-for F in "$DIR"/logs/*; do
- [ -f "$F" ] || continue
- if [ -z "$LOGSET" ]; then
-  mkd "$USB/AALOGS" || { echo LOG_DIR_FAILED; break; }
-  I=1
-  while [ "$I" -le 99 ]; do
-   if mkdir "$USB/AALOGS/$I" 2>/dev/null; then LOGSET="$USB/AALOGS/$I"; break; fi
-   I=$((I+1))
-  done
-  [ -n "$LOGSET" ] || { echo LOG_DIR_FULL; break; }
-  echo "LOGS -> AALOGS/$I"
-  boot_info > "$LOGSET/VERSIONS.TXT" || echo LOG_VERSION_WRITE_FAILED
- fi
- B=${F##*/}
- cp "$F" "$LOGSET/$B" && "$V" verify "$LOGSET/$B" "$F" && rm -f "$F" && echo "LOG_COPIED $B" || echo "LOG_RETAINED $B"
-done
+save_logs() {
+ LOGSET=
+ for F in "$DIR"/logs/*; do
+  [ -f "$F" ] || continue
+  if [ -z "$LOGSET" ]; then
+   mkd "$USB/AALOGS" || { echo LOG_DIR_FAILED; break; }
+   I=1
+   while [ "$I" -le 99 ]; do
+    if mkdir "$USB/AALOGS/$I" 2>/dev/null; then LOGSET="$USB/AALOGS/$I"; break; fi
+    I=$((I+1))
+   done
+   [ -n "$LOGSET" ] || { echo LOG_DIR_FULL; break; }
+   echo "LOGS -> AALOGS/$I"
+   boot_info > "$LOGSET/VERSIONS.TXT" || echo LOG_VERSION_WRITE_FAILED
+  fi
+  B=${F##*/}
+  echo "$B" > "$LMARK"
+  cp "$F" "$LOGSET/$B" && "$V" verify "$LOGSET/$B" "$F" && rm -f "$F" && echo "LOG_COPIED $B" || echo "LOG_RETAINED $B"
+ done
+}
+# Logs go to the stick last, once the install is done (or has failed): some sticks hang on the copy, and the
+# installer hung with them at its first step (issue 235). The copy runs beside us and tells its file in $LMARK; one
+# that takes longer than 90 s is left behind and nothing more is written to the stick, not even AAINSTALL.TXT.
+LMARK=/tmp/aap_logs
+LOGS_DONE=0
+STUCK=0
+logs_out() {
+ [ "$LOGS_DONE" = 0 ] || return 0
+ LOGS_DONE=1
+ echo start > "$LMARK"
+ ( trap - EXIT HUP INT TERM; save_logs; echo "done" > "$LMARK" ) &
+ LP=$!
+ LWAS=; LT=0
+ while kill -0 $LP 2>/dev/null; do
+  LNOW=
+  read LNOW < "$LMARK"
+  [ "$LNOW" = "done" ] && break
+  if [ "$LNOW" = "$LWAS" ]; then LT=$((LT+1)); else LT=0; LWAS=$LNOW; fi
+  if [ "$LT" -ge 90 ]; then
+   STUCK=1
+   kill -9 $LP 2>/dev/null
+   exec > /dev/null 2>&1
+   return 0
+  fi
+  sleep 1
+ done
+ rm -f "$LMARK"
+}
 CHANGED=0
 if [ -f "$RESTART" ]; then
  echo REBOOT_PENDING_RETRY
@@ -154,18 +187,41 @@ save_old() {
 }
 # QNX df: available blocks precede Capacity. Unknown output leaves the
 # verified temporary copy as the final check. Never credit the old file.
-flash_room() {
+free_kb() {
  FREEKB=; LAST=
- for TOKEN in $(df -k "$TARGET" 2>/dev/null); do
+ for TOKEN in $(df -k "$1" 2>/dev/null); do
   case "$TOKEN" in *%) FREEKB=$LAST;; esac
   LAST=$TOKEN
  done
- BYTES=$(set -- $(ls -ln "$1" 2>/dev/null); echo "$5")
+ case "$FREEKB" in ""|*[!0-9]*) FREEKB=; return 1;; esac
+}
+bytes() { BYTES=$(set -- $(ls -ln "$1" 2>/dev/null); echo "$5"); }
+flash_room() {
+ free_kb "$TARGET"
+ bytes "$1"
  case "$FREEKB" in ''|*[!0-9]*) return 0;; esac
  case "$BYTES" in ''|*[!0-9]*) return 0;; esac
  NEEDKB=$(((BYTES + 1023) / 1024))
  echo "FLASH_SPACE $1 need=$NEEDKB free=$FREEKB KB"
  [ "$FREEKB" -ge "$NEEDKB" ] || { echo "PLUGIN_NO_SPACE $1"; return 1; }
+}
+# Room on the hard disk for the files that change (the old ones stay as backup until the end). A lower bound: it
+# never stops an install that would have fitted. Unknown df output: no check.
+hdd_room() {
+ free_kb "$DIR" || return 0
+ NEEDKB=0
+ for X in texts.bin libcicaa.so libaahmi.so cicaalive dspload aadsp; do
+  [ -f "$PAY/$X" ] || continue
+  "$V" verify "$DIR/$X" "$PAY/$X" >/dev/null 2>&1 && continue
+  bytes "$PAY/$X"
+  case "$BYTES" in ''|*[!0-9]*) ;; *) NEEDKB=$((NEEDKB + (BYTES + 1023) / 1024));; esac
+ done
+ if [ ! -f "$DIR/dvd_dm642_aa.bin" ]; then
+  bytes /mnt/EFS_RO/DSP/DM642/dvd_dm642.bin
+  case "$BYTES" in ''|*[!0-9]*) ;; *) NEEDKB=$((NEEDKB + (BYTES + 1023) / 1024));; esac
+ fi
+ echo "HDD_SPACE need=$NEEDKB free=$FREEKB KB"
+ [ "$FREEKB" -ge "$NEEDKB" ]
 }
 # apply_one SRC DEST MODE BACKUP_DIR. Settings pass an empty backup dir.
 apply_one() {
@@ -242,6 +298,18 @@ fi
 for REQUIRED in libcicaa.so libaahmi.so cicaalive aadsp AAPlugin.so AAPlugin.xml AAPlugin.manifest cpldsp/dspload; do
  [ -s "$PAY/$REQUIRED" ] || { echo "PAYLOAD_MISSING $REQUIRED"; exit 81; }
 done
+if ! hdd_room; then
+ # Our own logs may be what fills it.
+ prog "15 DISK FULL - SAVING LOGS"
+ logs_out
+ flush
+ if [ "$STUCK" = 1 ] || ! hdd_room; then
+  ERRTXT="CIC DISK FULL"
+  echo "HDD_FULL /mnt/hbdebug has no room for Android Auto. What is on it:"
+  df -k "$DIR"; ls -l "${DIR%/*}"; du -ks "${DIR%/*}"/* 2>/dev/null
+  exit 82
+ fi
+fi
 mkd "$PREV" && chmod 700 "$PREV" && backups 0 && : > "$PREV/pending" || { echo BACKUP_DIR_FAILED; exit 88; }
 TX=1
 flush
@@ -613,6 +681,13 @@ prog "95 CHECKING SETTINGS"
 settings_check > "$USB/AASETTINGS.TXT" 2>&1 || echo "WARNING SETTINGS_CHECK_FAILED"
 cat "$USB/AASETTINGS.TXT"
 ls -l "$TARGET" "$DIR"
+# In case the log copy hangs, this is the last line of AAINSTALL.TXT.
+echo "FILES_OK, saving the logs"
+flush
+prog "97 SAVING LOGS"
+# One block: the shell has read all of it before a hanging stick could stop it from reading this script.
+{
+logs_out
 flush
 if [ "$CHANGED" = 1 ]; then
  echo "INSTALLED_REBOOTING"
@@ -626,3 +701,4 @@ else
 fi
 flush
 exit 0
+}

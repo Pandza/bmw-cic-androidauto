@@ -12,7 +12,7 @@ for path in ("mnt", "fs", "tmp", "dev"):
     src = src.replace("/"+path+"/", "./"+path+"/")
 src = src.replace("/bin/sync", "sync").replace("./dev/null", "/dev/null")
 mock = r"""
-sleep() { :; }
+sleep() { command sleep 0.02; }
 sync() { :; }
 mount() { case "$1" in -uw|-ur) return 0;; -u) return 1;; *) echo EFS_RO;; esac; }
 """

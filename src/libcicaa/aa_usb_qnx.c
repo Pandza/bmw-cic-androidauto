@@ -101,6 +101,16 @@ static size_t g_view_len;
 static int g_view_bad;                   /* the view once differed from the buffer: not used again */
 static unsigned g_view_checks;           /* completions still compared with the uncached buffer */
 
+static int g_ctl_silent;                 /* the last control transfer got no answer from the device at all */
+/* A device that answered GET_PROTOCOL with nonsense: a Wi-Fi/Bluetooth dongle of the wireless projects (2357:011e said
+ * 36601, issue 240). It is no phone; kept by path, number and ids, so a phone put in its place is still seen. */
+static struct { int path, devno; unsigned vid, pid; int set; } g_not_phone;
+static int not_phone(const usbd_device_instance_t *d)
+{
+    return g_not_phone.set && g_not_phone.path == d->path && g_not_phone.devno == d->devno &&
+           g_not_phone.vid == d->ident.vendor && g_not_phone.pid == d->ident.device;
+}
+
 static int ctl(struct usbd_device *dev, struct usbd_pipe *p, int dir_in, int req, int val, int idx,
                void *data, int len)
 {
@@ -115,6 +125,7 @@ static int ctl(struct usbd_device *dev, struct usbd_pipe *p, int dir_in, int req
                       val, idx, b, len);
     rc = usbd_io(u, p, 0, 0, 2000);
     usbd_urb_status(u, &st, &got);
+    g_ctl_silent = (st & USBD_USB_STATUS_MASK) == USBD_STATUS_DEV_NOANSWER;
     if (dir_in && b && rc == 0) memcpy(data, b, got < (unsigned)len ? got : (unsigned)len);
     if (LG) LG("USB ctl req=%d dir=%s rc=%d status=0x%08x len=%u", req, dir_in ? "IN" : "OUT", rc,
                (unsigned)st, (unsigned)got);
@@ -147,7 +158,7 @@ static int find_inst(int vid_acc_only, usbd_device_instance_t *out)
         } else {
             /* phone candidates: not Apple, not hub/mass storage/HID/audio; MTP/PTP(6), vendor(ff), misc(0) */
             if (v != APPLE_VID && c != 0x09 && c != 0x08 && c != 0x03 && c != 0x01 &&
-                (c == 0x06 || c == 0xff || c == 0x00 || c == 0xef) && d->iface == 0) { *out = *d; found = 1; }
+                (c == 0x06 || c == 0xff || c == 0x00 || c == 0xef) && d->iface == 0 && !not_phone(d)) { *out = *d; found = 1; }
         }
     }
     pthread_mutex_unlock(&g_mx);
@@ -159,6 +170,8 @@ static int find_inst(int vid_acc_only, usbd_device_instance_t *out)
 #define AOA_START_FAILED (-3)
 #define AOA_START_TRIES 3
 #define AOA_ASKS 4             /* accepted STARTs per open: each one can bring AA up on the phone */
+#define AOA_PROTO_MAX 15        /* 1 and 2 exist */
+static int g_reset_tried;       /* the accessory was reset and has not answered since */
 /* AOA protocol (> 0) once START was accepted, else < 0 */
 static int aoa_switch(usbd_device_instance_t *in)
 {
@@ -168,6 +181,7 @@ static int aoa_switch(usbd_device_instance_t *in)
     struct usbd_pipe *p;
     unsigned char ver[2] = {0, 0};
     int rc, i, proto;
+    g_ctl_silent = 0;
     rc = usbd_attach(g_conn, in, 0, &dev);
     LG("AOA attach vid=%04x pid=%04x rc=%d", (unsigned)in->ident.vendor, (unsigned)in->ident.device, rc);
     if (rc) return -1;
@@ -176,6 +190,13 @@ static int aoa_switch(usbd_device_instance_t *in)
     rc = ctl(dev, p, 1, 51, 0, 0, ver, 2);
     proto = ver[0] | (ver[1] << 8);
     LG("AOA GET_PROTOCOL rc=%d protocol=%d", rc, proto);
+    if (rc >= 2) g_reset_tried = 0;
+    if (rc >= 2 && proto > AOA_PROTO_MAX) {
+        LG("USB not a phone: vid=%04x pid=%04x left alone", (unsigned)in->ident.vendor, (unsigned)in->ident.device);
+        g_not_phone.path = in->path; g_not_phone.devno = in->devno;
+        g_not_phone.vid = in->ident.vendor; g_not_phone.pid = in->ident.device; g_not_phone.set = 1;
+        proto = 0;
+    }
     if (rc < 2 || proto < 1) { usbd_close_pipe(p); usbd_detach(dev); return -2; }
     for (i = 0; i < 6; ++i) {
         rc = ctl(dev, p, 0, 52, 0, i, (void *)ids[i], (int)strlen(ids[i]) + 1);
@@ -458,6 +479,18 @@ static int still_dead(void)
     if (!has) g_dead = 0;
     return has;
 }
+/* The phone is listed as an accessory but answers nothing, not even a control transfer, and a USB reset did not bring it
+ * back; a stick in its place is dead too until the CIC sleeps (issue 240). Taken as a dead link: the next open restarts
+ * io-usb. Once per CIC start. 1 if so. */
+static int ghost(const usbd_device_instance_t *in)
+{
+    if (g_iousb_restarts) { LG("USB the phone still does not answer: the CIC needs a restart"); return 0; }
+    LG("USB the phone is listed but does not answer, also after the reset -> io-usb restart");
+    pthread_mutex_lock(&g_mx);
+    g_dead_inst = *in; g_dead = 1;
+    pthread_mutex_unlock(&g_mx);
+    return 1;
+}
 /* The connection kept over a dead link: io-usb restarted if the phone is still stuck, else just closed.
  * usbd_disconnect only once io-usb is gone (it waits for a stuck one, not for a dead one). 0 or -1. */
 static int dead_restart(void)
@@ -513,7 +546,7 @@ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
                 lg("USB phone still in the session that broke -> USB reset");
                 st("AA: resetting the phone's USB");
                 rc = usbd_attach(g_conn, &in, 0, &g_acc);
-                if (rc == 0) { aa_usb_reset(); return AA_USB_WAS_RESET; }
+                if (rc == 0) { g_reset_tried = 1; aa_usb_reset(); return AA_USB_WAS_RESET; }
                 g_acc = 0;
                 lg("USB attach for the reset rc=%d", rc);
             }
@@ -527,6 +560,18 @@ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
                 rc = aoa_switch(&in);
                 switched = 1;
                 if (rc > 0 || rc == AOA_START_FAILED) { sleep(8); continue; }
+                if (g_ctl_silent) {
+                    if (g_reset_tried) { if (ghost(&in)) return AA_USB_WAS_RESET; }
+                    else {
+                        lg("USB the phone does not answer -> USB reset");
+                        st("AA: resetting the phone's USB");
+                        g_reset_tried = 1;
+                        rc = usbd_attach(g_conn, &in, 0, &g_acc);
+                        if (rc == 0) { aa_usb_reset(); return AA_USB_WAS_RESET; }
+                        g_acc = 0;
+                        lg("USB attach for the reset rc=%d", rc);
+                    }
+                }
             }
             lg("USB accessory present vid=%04x pid=%04x", (unsigned)in.ident.vendor, (unsigned)in.ident.device);
             st("AA: AOA accessory detected");
@@ -564,7 +609,7 @@ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
     }
     lg("USB no accessory after %d s", wait_s);
     aa_usb_power_log(lg, "no phone", 0);
-    aa_ehci_log(lg, "no phone");
+    if (aa_ehci_log(lg, "no phone")) return AA_USB_NO_POWER;
     return -2;
 }
 

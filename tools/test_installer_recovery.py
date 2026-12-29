@@ -2,6 +2,7 @@
 from pathlib import Path
 import tempfile
 import subprocess
+import time
 from build import compact_descriptor
 
 root = Path(__file__).resolve().parents[1]
@@ -14,9 +15,16 @@ for path in ("mnt", "fs", "tmp", "dev"):
     src = src.replace("/"+path+"/", "./"+path+"/")
 src = src.replace("/bin/sync", "sync").replace("./dev/null", "/dev/null")
 mock = r"""
-sleep() { :; }
+sleep() { command sleep 0.02; }
 sync() { :; }
-df() { if [ "$FAIL" = space ]; then echo "flash 512 512 0 100% /mnt/EFS_RO"; else echo "unknown"; fi; }
+df() {
+ case "$FAIL:$2" in
+ space:*EFS_RO*) echo "flash 512 512 0 100% /mnt/EFS_RO";;
+ full:*hbdebug*) echo "/dev/hd0t77.5 168632 168632 0 100% /mnt/hbdebug/";;
+ ownlogs:*hbdebug*) if [ -f mnt/hbdebug/aap/logs/plugin.log ]; then echo "/dev/hd0t77.5 9 9 0 100% /x"; else echo "/dev/hd0t77.5 9 1 8 1% /x"; fi;;
+ *) echo unknown;;
+ esac
+}
 mount() {
  echo "$*" >> mounts
  case "$1" in
@@ -27,6 +35,7 @@ mount() {
  esac
 }
 cp() {
+ case "$FAIL:$2" in hang:*/AALOGS/*) while [ ! -f release ]; do command sleep 0.1; done; return 1;; esac
  case "$FAIL:$2" in
  manifest:*/EFS_RO/*/AAPlugin.so.new|flash:*/EFS_RO/*/AAPlugin.xml.new|alt:*/hbuser/*/AAPlugin.xml.new|log:*/AALOGS/*/plugin.log|hdd:*/cicaalive.new) return 1;;
  esac
@@ -140,4 +149,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "UP_TO_DATE_NO_REBOOT" in run("",0)
     assert "reboot_pending=no" in (usb/"AASETTINGS.TXT").read_text()
     assert (base/"reboots").read_text().splitlines()==["reboot"]*3
-print("PASS rollback, recovery, connector, logs, failed reboot retry, repeat install")
+    # The CIC's disk is full: said before anything is written, the logs still reach the stick.
+    (hdd/"logs/cicaa.log").write_text("full")
+    (pay/"libcicaa.so").write_text("newer")
+    log = run("full",82)
+    assert "HDD_SPACE need=1 free=0 KB" in log and "HDD_FULL" in log and "WRITE_FAILED" not in log and "LOG_COPIED cicaa.log" in log, log
+    assert "CIC DISK FULL" in (base/"tmp/aap_progress").read_text() and not prev.exists()
+    assert (hdd/"libcicaa.so").read_text()=="updated"
+    # Full only because of our own logs: moved to the stick first, then installed.
+    (hdd/"logs/plugin.log").write_text("big")
+    log = run("ownlogs",0)
+    assert log.index("LOG_COPIED plugin.log") < log.index("INSTALLED ./mnt/hbdebug/aap/libcicaa.so") and "HDD_FULL" not in log, log
+    # The stick hangs on the log copy: installed and restarted all the same, the log stays on the CIC.
+    (hdd/"logs/cicaa.log").write_text("hangs")
+    (pay/"libcicaa.so").write_text("newest")
+    log = run("hang",0)
+    assert log.index("FILES_OK") < log.index("LOGS -> AALOGS/") and "LOG_COPIED" not in log, log
+    assert (hdd/"libcicaa.so").read_text()=="newest" and (hdd/"logs/cicaa.log").read_text()=="hangs"
+    assert (base/"reboots").read_text().splitlines()==["reboot"]*5
+    (base/"release").touch(); time.sleep(1)
+print("PASS rollback, recovery, connector, logs, failed reboot retry, repeat install, full disk, hanging log copy")
