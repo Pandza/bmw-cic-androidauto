@@ -244,6 +244,7 @@ int cicaa_start(void)
     pthread_attr_t a;
     pthread_t t;
     if (g_busy) return 1;
+    aa_input_flush();
     g_busy = 1;
     g_result[0] = 0;
     snprintf(g_status, sizeof g_status, "starting...");

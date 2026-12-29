@@ -27,6 +27,11 @@
   to the CIC when the video program ended (found in PR 215). Its page now stays reserved.
 - **Music gone for about a second after each navigation prompt** (AA Audio): its connection stays when the CIC still
   lists it as playing (issues 31, 194; idea of PR 216).
+- **Android Auto closed at the first pictures with some phones** (Galaxy S25): a picture larger than the video DSP takes
+  (256 KB) ended the session. It is now dropped and a new one is asked for; after three of them the next connection uses
+  800x480 (issues 243, 242).
+- **Connection closed right after it started**: `Disconnect` pressed with no phone connected was kept and sent to the next
+  session (issue 223).
 - **Android Auto stayed hidden after a phone call** on cars with the CIC's own Bluetooth calls: once the telephone page
   is left, AA comes back by itself instead of waiting for Connect (issue 239).
 - **Android Auto hung when the stick was plugged in with nothing to install**: the installer no longer restarts the
